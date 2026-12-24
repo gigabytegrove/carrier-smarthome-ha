@@ -19,7 +19,7 @@ class ManualSelectionTest(unittest.TestCase):
         self.assertEqual(ip,self.GOOD_IP)
         self.assertFalse(record['independently_verified'])
         self.assertFalse(record['online_verified'])
-        self.assertTrue(record['owner_reports_current_connected'])
+        self.assertIn('owner-attested', record['identity_method'])
     def test_no_confirmation(self):
         with self.assertRaises(ValueError):
             local.verify_live_ui_selection(self.GOOD_IP,self.GOOD_MAC,'EEFF','')

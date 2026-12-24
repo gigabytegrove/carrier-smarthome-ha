@@ -38,4 +38,14 @@ jobs:
           TAG="v$VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then echo "Release exists"; exit 0; fi
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then echo "Tag already exists; refusing reuse"; exit 1; fi
-          gh release create "$TAG" --target "$SHA" --title "Carrier SmartHome $TAG" --notes "Security: Carrier cloud requests are restricted to approved HTTPS endpoints and authentication contexts. Tested by repository CI against Home Assistant 2026.11.1 imports. Existing devices, entities, and climate controls are unchanged; real hardware validation remains outstanding."
+          python3 - "$VERSION" <<'PY' > "$RUNNER_TEMP/notes.md"
+          import re, sys
+          from pathlib import Path
+          heading = "v" + sys.argv[1]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(rf"^## {re.escape(heading)}(?=\s|$).*?\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          if match is None or not match.group(1).strip():
+              raise SystemExit(f"CHANGELOG.md has no notes for {heading}")
+          print(match.group(1).strip())
+          PY
+          gh release create "$TAG" --target "$SHA" --title "Carrier SmartHome $TAG" --notes-file "$RUNNER_TEMP/notes.md"

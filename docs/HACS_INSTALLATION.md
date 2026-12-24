@@ -10,7 +10,7 @@
 
 **Branding:** `custom_components/carrier_smarthome/brand/icon.png` carries the owner-provided SmartHome app icon. Home Assistant 2026.3+ loads custom integration brand assets locally. HACS 2.0.x may independently show a placeholder repository icon; that is not the HA integration icon.
 
-**Versions:** The current integration manifest is `0.5.10`. Install a published GitHub Release `v0.5.10` through HACS, then **restart Home Assistant** and verify `integration_manifest.version` in diagnostics. A newer `main` source commit alone does not make HACS install the change. This release updates documentation and sign-in guidance only; the working Carrier cloud control logic is unchanged.
+**Versions:** The current integration manifest is `0.5.12`. Install a published GitHub Release `v0.5.12` through HACS, then **restart Home Assistant** and verify `integration_manifest.version` in diagnostics. A newer `main` source commit alone does not make HACS install the change. Home Assistant 2025.12 or newer is required.
 
 If the GitHub CLI release-check command reports `release not found`, PowerShell 5.1 with `$ErrorActionPreference='Stop'` can stop on `gh` stderr before conditional logic. Instead use `gh release list --repo ... --json tagName --jq ...` (success even when there are no releases) to detect the tag; publish it with `gh release create <tag> --target <commit> --notes-file <path>` and verify with `gh release view` **only after** creation. Don't use GitHub Actions.
 

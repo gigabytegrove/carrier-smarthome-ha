@@ -131,7 +131,7 @@ class DiagnosticsTests(unittest.TestCase):
         package = types.ModuleType('alpha3_package')
         package.__path__ = [str(API)]
         sys.modules['alpha3_package'] = package
-        for name in ('const', 'models'):
+        for name in ('const', 'models', 'optimistic', 'state_trace'):
             spec = importlib.util.spec_from_file_location('alpha3_package.' + name, API / (name+'.py'))
             mod = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = mod
@@ -142,7 +142,9 @@ class DiagnosticsTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         coord = types.SimpleNamespace(data={'private-serial': {'serial': 'private-serial', 'name':'my house',
             'model': 'TSTATCCEEF-01', 'connection': {'isConnected': False, 'deviceId':'private-id'},
-            'zones':[{'index':0, 'rt':73}]}}, last_update_success=True)
+            'zones':[{'index':0, 'rt':73}]}}, last_update_success=True,
+            optimistic=sys.modules['alpha3_package.optimistic'].OptimisticControlTracker(lambda: None),
+            cloud_trace=sys.modules['alpha3_package.state_trace'].CloudControlTrace())
         record = mod.build_diagnostics(coord)
         text = str(record)
         self.assertNotIn('private-serial', text)

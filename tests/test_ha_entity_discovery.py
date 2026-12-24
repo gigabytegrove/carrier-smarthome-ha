@@ -50,13 +50,31 @@ class DummyCoordinatorEntity:
 
 
 class DummyCoordinator:
+    """Coordinator double that uses the real pending-command tracker."""
     last_update_success = True
     def __init__(self):
-        self.data = {'serial-test': {'serial': 'serial-test', 'connection': {'isConnected': True}, 'zones': [{'index': 0}]}}
+        self.optimistic = sys.modules[f'{PKG}.optimistic'].OptimisticControlTracker(self.update)
+        self.confirmation = None
+        self.data = {'serial-test': {'serial': 'serial-test', 'temp_unit_format': 'F', 'connection': {'isConnected': True}, 'zones': [{'index': 0}]}}
         self.callbacks = []
         self.client = None
         self.write_lock = asyncio.Lock()
         self.previous = {}
+    def begin_control(self, serial, index, desired, requested=None):
+        models = sys.modules[f'{PKG}.models']
+        values = models.zone_values(models.get_zone(self.data[serial], index))
+        return self.optimistic.begin(serial, index, desired, values, 1, requested=requested)
+    def cancel_confirmation(self, serial, index):
+        if self.confirmation is not None and not self.confirmation.done():
+            self.confirmation.cancel()
+    def track_confirmation(self, serial, index, task):
+        self.confirmation = task
+    async def confirmed(self):
+        """Wait for the background readback and return its recorded outcome."""
+        if self.confirmation is not None:
+            await asyncio.wait_for(self.confirmation, timeout=2)
+        return next(event['stage'] for event in reversed(self.optimistic.events)
+                    if event['stage'] in ('verified', 'unconfirmed', 'reverted'))
     def last_non_off_mode(self, serial, index):
         return self.previous.get((serial, index))
     def async_add_listener(self, callback):
@@ -102,7 +120,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         stubs['homeassistant.helpers.entity'].EntityCategory = types.SimpleNamespace(DIAGNOSTIC='diagnostic')
         self.patch = patch.dict(sys.modules, stubs)
         self.patch.start()
-        for m in ('const', 'models', 'api', 'entity'):
+        for m in ('const', 'models', 'api', 'optimistic', 'entity'):
             load(m)
         self.coordinator = DummyCoordinator()
         self.entry = DummyEntry()
@@ -110,7 +128,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.patch.stop()
-        for suffix in ('const', 'models', 'api', 'entity', 'climate', 'sensor', 'binary_sensor', 'control'):
+        for suffix in ('const', 'models', 'api', 'optimistic', 'entity', 'climate', 'sensor', 'binary_sensor', 'control'):
             sys.modules.pop(f'{PKG}.{suffix}', None)
 
     async def test_entities_added_for_new_device_only_once(self):
@@ -238,6 +256,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.async_refresh = refresh
         await unit.async_set_hvac_mode(HVACMode.COOL)
         self.assertEqual(unit.hvac_mode, HVACMode.COOL)
+        self.assertEqual(await self.coordinator.confirmed(), 'verified')
         self.coordinator.client.async_update_zone.assert_awaited_once_with('serial-test', 0, mode='cool')
         await unit.async_set_hvac_mode(HVACMode.COOL)
         self.assertEqual(self.coordinator.client.async_update_zone.await_count, 1)
@@ -264,6 +283,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.async_refresh = refresh
         await unit.async_turn_on()
         self.assertEqual(unit.hvac_mode, HVACMode.HEAT)
+        self.assertEqual(await self.coordinator.confirmed(), 'verified')
         self.coordinator.client.async_update_zone.assert_awaited_once_with('serial-test', 0, mode='heat')
 
     async def test_offline_and_failed_poll_block_all_commands(self):
@@ -306,8 +326,9 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.client = types.SimpleNamespace(async_update_zone=AsyncMock())
         self.coordinator.async_refresh = AsyncMock()
         with patch.object(control.asyncio, 'sleep', new_callable=AsyncMock):
-            with self.assertRaisesRegex(Exception, 'not confirmed'):
-                await units[0].async_set_hvac_mode(HVACMode.COOL)
+            await units[0].async_set_hvac_mode(HVACMode.COOL)
+            self.assertEqual(await self.coordinator.confirmed(), 'unconfirmed')
+        self.assertEqual(units[0].hvac_mode, HVACMode.OFF)
         self.coordinator.client.async_update_zone.assert_awaited_once()
         self.assertEqual(self.coordinator.async_refresh.await_count, 10)
 
@@ -324,6 +345,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.async_refresh = refresh
         await units[0].async_set_fan_mode('on')
         self.assertEqual(units[0].fan_mode, 'on')
+        self.assertEqual(await self.coordinator.confirmed(), 'verified')
         self.coordinator.client.async_update_zone.assert_awaited_once_with('serial-test', 0, fan='on')
         with self.assertRaisesRegex(Exception, 'Circulate'):
             await units[0].async_set_fan_mode('circulate')
@@ -344,6 +366,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         await units[0].async_set_temperature(temperature=75)
         self.coordinator.client.async_update_zone.assert_awaited_once_with(
             'serial-test', 0, heat=70, cool=75)
+        self.assertEqual(await self.coordinator.confirmed(), 'verified')
         state['clsp']['min'] = 74
         with self.assertRaisesRegex(Exception, 'current Carrier limit'):
             await units[0].async_set_temperature(temperature=73)
@@ -361,7 +384,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
             await units[0].async_set_temperature(temperature=float('nan'))
         self.coordinator.client.async_update_zone.assert_not_awaited()
 
-    async def test_overlapping_mode_writes_are_rejected_not_queued(self):
+    async def test_overlapping_mode_writes_are_serialized_and_latest_wins(self):
         climate = load('climate')
         units = []
         await climate.async_setup_entry(self.hass, self.entry, lambda es: units.extend(es))
@@ -383,13 +406,12 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         two = asyncio.create_task(units[0].async_set_hvac_mode(HVACMode.HEAT))
         await asyncio.sleep(0)
         self.assertEqual(writes, ['cool'])
-        with self.assertRaisesRegex(Exception, 'still being verified'):
-            await two
         release_first.set()
         await one
-        self.assertEqual(writes, ['cool'])
-        self.assertEqual(state['mode'], 'cool')
-
+        await two
+        self.assertEqual(writes, ['cool', 'heat'])
+        self.assertEqual(state['mode'], 'heat')
+        self.coordinator.confirmation.cancel()
 
     async def test_delayed_carrier_propagation_confirms_after_multiple_real_polls(self):
         climate = load('climate')
@@ -413,6 +435,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
             'Debounced refresh must not be used in command confirmation'))
         with patch.object(control.asyncio, 'sleep', new_callable=AsyncMock) as sleep:
             await units[0].async_set_hvac_mode(HVACMode.COOL)
+            self.assertEqual(await self.coordinator.confirmed(), 'verified')
         self.assertEqual(state['mode'], 'cool')
         self.assertEqual(len(seen), 6)
         self.assertEqual(sleep.await_count, 4)
@@ -438,6 +461,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.async_refresh = forced_refresh
         with patch.object(control.asyncio, 'sleep', new_callable=AsyncMock):
             await units[0].async_set_hvac_mode(HVACMode.HEAT)
+            self.assertEqual(await self.coordinator.confirmed(), 'verified')
         self.assertEqual(attempts, 5)
         self.coordinator.client.async_update_zone.assert_awaited_once()
 
@@ -458,8 +482,10 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
                 raise TimeoutError('simulated rate limit')
         self.coordinator.async_refresh = forced_refresh
         with patch.object(control.asyncio, 'sleep', new_callable=AsyncMock):
-            with self.assertRaisesRegex(Exception, 'rate-limited'):
-                await units[0].async_set_hvac_mode(HVACMode.COOL)
+            await units[0].async_set_hvac_mode(HVACMode.COOL)
+            self.assertEqual(await self.coordinator.confirmed(), 'unconfirmed')
+        self.assertIn('verification_rate_limited',
+                      [event['stage'] for event in self.coordinator.optimistic.events])
         self.coordinator.client.async_update_zone.assert_awaited_once()
         self.assertEqual(attempts, 2)
 
@@ -481,6 +507,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.async_refresh = refresh
         with patch.object(control.asyncio, 'sleep', new_callable=AsyncMock):
             await units[0].async_set_hvac_mode(HVACMode.OFF)
+            self.assertEqual(await self.coordinator.confirmed(), 'verified')
         self.coordinator.client.async_update_zone.assert_awaited_once_with('serial-test', 0, mode='off')
         self.assertEqual(state['mode'], 'off')
         self.assertEqual(poll_count, 7)
@@ -506,6 +533,7 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         )
         with patch.object(control.asyncio, 'sleep', new_callable=AsyncMock):
             await units[0].async_set_hvac_mode(HVACMode.OFF)
+            self.assertEqual(await self.coordinator.confirmed(), 'verified')
         self.assertEqual(state['mode'], 'off')
         self.assertEqual(self.coordinator.async_refresh.await_count, 1)  # detail-first success saves one list read
         self.coordinator.client.async_update_zone.assert_awaited_once_with('serial-test', 0, mode='off')
@@ -527,9 +555,71 @@ class EntityDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         # verified, since the test detail always reports Cool.
         control = load('control')
         with patch.object(control.asyncio, 'sleep', new_callable=AsyncMock):
-            with self.assertRaisesRegex(Exception, 'not confirmed'):
-                await units[0].async_set_hvac_mode(HVACMode.OFF)
+            await units[0].async_set_hvac_mode(HVACMode.OFF)
+            self.assertEqual(await self.coordinator.confirmed(), 'unconfirmed')
         self.coordinator.client.async_update_zone.assert_awaited_once_with('serial-test', 0, mode='off')
+
+    async def _thermostat(self, mode, heat, cool):
+        climate = load('climate')
+        load('control').READBACK_DELAYS = (0,)
+        units = []
+        await climate.async_setup_entry(self.hass, self.entry, lambda es: units.extend(es))
+        self.hass.config = types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit='°F'))
+        units[0].hass = self.hass
+        system = self.coordinator.data['serial-test']
+        system['temp_unit_format'] = 'F'
+        state = system['zones'][0]
+        state.update({'mode': mode, 'fan_mode': 'auto',
+                      'htsp': {'current': heat, 'max': 90}, 'clsp': {'current': cool, 'min': 50}})
+        writes = []
+        async def mutate(serial, index, **change):
+            writes.append(change)
+            state['mode'] = change.get('mode', state['mode'])
+            if 'heat' in change:
+                state['htsp']['current'], state['clsp']['current'] = change['heat'], change['cool']
+        self.coordinator.client = types.SimpleNamespace(async_update_zone=mutate)
+        self.coordinator.async_refresh = AsyncMock()
+        return units[0], state, writes
+
+    async def test_temperature_with_mode_changes_that_modes_target(self):
+        unit, state, writes = await self._thermostat('cool', 66, 76)
+        await unit.async_set_temperature(hvac_mode=HVACMode.HEAT, temperature=68)
+        # The new target is set before the equipment changes mode, and the
+        # cooling target the caller did not mention is left alone.
+        self.assertEqual(writes, [{'heat': 68, 'cool': 76}, {'mode': 'heat'}])
+        self.assertEqual(await self.coordinator.confirmed(), 'verified')
+        self.assertEqual(unit.hvac_mode, HVACMode.HEAT)
+        self.assertEqual(unit.target_temperature, 68)
+
+    async def test_temperature_with_the_current_mode_sends_no_mode_change(self):
+        unit, state, writes = await self._thermostat('cool', 66, 76)
+        await unit.async_set_temperature(hvac_mode=HVACMode.COOL, temperature=74)
+        self.assertEqual(writes, [{'heat': 66, 'cool': 74}])
+        await self.coordinator.confirmed()
+
+    async def test_temperature_with_off_is_refused_before_any_write(self):
+        unit, state, writes = await self._thermostat('cool', 66, 76)
+        with self.assertRaisesRegex(Exception, 'Select Heat'):
+            await unit.async_set_temperature(hvac_mode=HVACMode.OFF, temperature=74)
+        self.assertEqual(writes, [])
+
+    async def test_heat_target_moves_the_cool_target_out_of_the_way(self):
+        unit, state, writes = await self._thermostat('heat', 68, 72)
+        await unit.async_set_temperature(temperature=73)
+        self.assertEqual(writes, [{'heat': 73, 'cool': 75}])
+        await self.coordinator.confirmed()
+
+    async def test_cool_target_moves_the_heat_target_out_of_the_way(self):
+        unit, state, writes = await self._thermostat('cool', 70, 76)
+        await unit.async_set_temperature(temperature=68)
+        self.assertEqual(writes, [{'heat': 66, 'cool': 68}])
+        await self.coordinator.confirmed()
+
+    async def test_crossed_range_is_still_refused(self):
+        unit, state, writes = await self._thermostat('auto', 66, 76)
+        with self.assertRaisesRegex(Exception, 'Invalid heating/cooling'):
+            await unit.async_set_temperature(target_temp_low=75, target_temp_high=70)
+        self.assertEqual(writes, [])
 
 
 if __name__ == '__main__':

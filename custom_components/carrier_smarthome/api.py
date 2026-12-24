@@ -190,7 +190,7 @@ class CarrierSmartHomeClient:
         headers = {"Accept": "application/json"}
         if token:
             headers["Authorization"] = f"{self._token_type} {token}"
-        headers["User-Agent"] = "carrier-smarthome-ha/0.5.11"
+        headers["User-Agent"] = "carrier-smarthome-ha/0.5.12"
         if not form:
             headers["Content-Type"] = "application/json"
         kwargs: dict[str, Any] = {"data" if form else "json": dict(data)}
@@ -305,14 +305,29 @@ class CarrierSmartHomeClient:
             assert self._access_token is not None
             return self._access_token
 
+    async def _renewed_token(self, refused: str) -> str:
+        """Replace a refused token unless another request already did."""
+        async with self._lock:
+            if self._access_token is None or self._access_token == refused:
+                self._access_token = None
+                await self._refresh_unlocked()
+            assert self._access_token is not None
+            return self._access_token
+
     async def _graphql(self, name: str, document: str, variables: dict[str, Any]) -> dict[str, Any]:
         remaining = self._rate_limit_until - time.monotonic()
         if remaining > 0:
             raise CarrierRateLimitError(remaining)
+        request = {"operationName": name, "query": document, "variables": variables}
         token = await self._token()
-        payload = await self._post(GRAPHQL, {"operationName": name, "query": document,
-                                               "variables": variables}, token=token)
-        return self._graphql_data(payload)
+        try:
+            return self._graphql_data(await self._post(GRAPHQL, request, token=token))
+        except CarrierAuthError:
+            # Carrier can revoke a token before it expires. A refused request
+            # was not executed, so renew once and repeat it; a second refusal
+            # is final. Only then is the account owner asked to sign in.
+            token = await self._renewed_token(token)
+        return self._graphql_data(await self._post(GRAPHQL, request, token=token))
 
     async def async_get_systems(self) -> list[dict[str, Any]]:
         """First use existing entry-level list; fall back to APK app discovery route."""
