@@ -17,8 +17,11 @@ class MatterPreparationDocsTest(unittest.TestCase):
         strings = json.loads((COMPONENT / "strings.json").read_text())
         en = json.loads((COMPONENT / "translations" / "en.json").read_text())
         self.assertEqual(strings, en)
+        # Installation help must name the version that is actually shipped.
         manifest = json.loads((COMPONENT / "manifest.json").read_text())
-        self.assertEqual(manifest["version"], "0.5.10")
+        install = (ROOT / "docs" / "HACS_INSTALLATION.md").read_text()
+        self.assertIn(f"`{manifest['version']}`", install)
+        self.assertIn(f"carrier-smarthome-ha/{manifest['version']}", (COMPONENT / "api.py").read_text())
         desc = strings["config"]["step"]["user"]["description"]
         for phrase in ("cloud", "Smart Home", "Mobile Onboarding", "does NOT commission", "manual"):
             self.assertIn(phrase, desc)

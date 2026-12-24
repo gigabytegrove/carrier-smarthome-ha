@@ -23,6 +23,8 @@ _FROM_HA = {value: key for key, value in _TO_HA.items()}
 _HVAC_MODES = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL,
                HVACMode.HEAT_COOL, HVACMode.FAN_ONLY]
 _FAN_MODES = ["auto", "on"]  # Circulation API value is unverified.
+# Space kept between the targets when one has to be moved out of the other's way.
+_SETPOINT_GAP = {"°F": 2.0, "°C": 1.0}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -169,21 +171,36 @@ class CarrierClimate(CarrierEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs):
         self._require_online()
         state = self._state
+        # A caller may choose the mode and its target together. The target
+        # belongs to the requested mode, never to the one being left.
+        requested_mode = kwargs.get("hvac_mode")
+        if requested_mode is not None and requested_mode not in _FROM_HA:
+            raise HomeAssistantError("Unsupported thermostat mode")
+        mode = requested_mode or self.hvac_mode
+        gap = _SETPOINT_GAP.get(self.temperature_unit, 2.0)
         heat, cool = state["heat_setpoint"], state["cool_setpoint"]
         if heat is None or cool is None:
             raise HomeAssistantError("Carrier has not reported both setpoints")
-        if self.hvac_mode == HVACMode.HEAT_COOL:
+        if mode == HVACMode.HEAT_COOL:
             if "target_temp_low" not in kwargs or "target_temp_high" not in kwargs:
                 raise HomeAssistantError("Automatic mode requires both heat and cool targets")
             heat, cool = kwargs["target_temp_low"], kwargs["target_temp_high"]
-        elif self.hvac_mode == HVACMode.HEAT:
-            if "temperature" not in kwargs:
+        elif mode == HVACMode.HEAT:
+            if kwargs.get("temperature") is None:
                 raise HomeAssistantError("Heating target is required")
             heat = kwargs["temperature"]
-        elif self.hvac_mode == HVACMode.COOL:
-            if "temperature" not in kwargs:
+            if heat > cool:
+                cool = heat + gap
+        elif mode == HVACMode.COOL:
+            if kwargs.get("temperature") is None:
                 raise HomeAssistantError("Cooling target is required")
             cool = kwargs["temperature"]
+            if cool < heat:
+                heat = cool - gap
         else:
             raise HomeAssistantError("Select Heat, Cool or Auto before setting temperature")
+        # Targets first: the equipment must never start in the new mode while it
+        # still holds that mode's old target.
         await async_set_setpoints_verified(self.coordinator, self.serial, self.zone, heat, cool)
+        if mode != self.hvac_mode:
+            await async_set_mode_verified(self.coordinator, self.serial, self.zone, _FROM_HA[mode])

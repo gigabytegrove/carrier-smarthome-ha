@@ -12,7 +12,10 @@ from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import CarrierAuthError, CarrierError, CarrierRateLimitError, CarrierSmartHomeClient
-from .const import DOMAIN, POLL_INTERVAL, TRANSIENT_GRACE_SECONDS, MAX_POLL_BACKOFF_SECONDS
+from .const import (
+    DOMAIN, MAX_POLL_BACKOFF_SECONDS, POLL_INTERVAL, SCHEDULER_MARGIN_SECONDS,
+    TRANSIENT_GRACE_SECONDS,
+)
 from .models import connectivity_state, zone_indices, get_zone, zone_values
 from .optimistic import OptimisticControlTracker
 from .state_trace import CloudControlTrace
@@ -133,13 +136,19 @@ class CarrierCoordinator(DataUpdateCoordinator[dict[str, dict]]):
     def telemetry_in_grace(self) -> bool:
         return bool(not self.last_update_success and self.telemetry_usable)
 
-    def _failure(self, kind: str, wait_seconds: float) -> None:
+    def _failure(self, kind: str, wait_seconds: float) -> float:
+        """Record a failure and return the delay before the next poll."""
         self.last_error_kind = kind
         self.last_error_utc = datetime.now(timezone.utc).isoformat()
         self.consecutive_errors += 1
         delay = max(POLL_INTERVAL.total_seconds(), min(MAX_POLL_BACKOFF_SECONDS, wait_seconds))
         self._next_poll_not_before = max(self._next_poll_not_before, time.monotonic() + delay)
-        self.update_interval = timedelta(seconds=delay)
+        # Home Assistant rounds its timer down and can fire up to one second
+        # early. Without this margin the retry lands inside the cooldown above,
+        # is refused locally, and recovery waits a whole second delay.
+        next_poll = delay + SCHEDULER_MARGIN_SECONDS
+        self.update_interval = timedelta(seconds=next_poll)
+        return next_poll
 
 
     def last_non_off_mode(self, serial: str, index: int) -> str | None:
@@ -208,11 +217,11 @@ class CarrierCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             self._failure("authentication", POLL_INTERVAL.total_seconds())
             raise ConfigEntryAuthFailed("Carrier SmartHome authentication failed") from exc
         except CarrierRateLimitError as exc:
-            self._failure("rate_limited", exc.retry_after)
+            retry_after = self._failure("rate_limited", exc.retry_after)
             # Home Assistant's coordinator honors UpdateFailed.retry_after and
             # schedules the next refresh without hammering Carrier.
             raise UpdateFailed("Carrier rate-limited polling; respecting Retry-After",
-                               retry_after=exc.retry_after) from exc
+                               retry_after=retry_after) from exc
         except CarrierError as exc:
             retry = min(MAX_POLL_BACKOFF_SECONDS, POLL_INTERVAL.total_seconds() * (2 ** min(self.consecutive_errors, 3)))
             self._failure("transport_or_graphql", retry)

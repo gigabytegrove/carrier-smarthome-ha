@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.12 — Correct setpoints, faster recovery, fewer sign-in prompts
+
+- Fixed: `climate.set_temperature` with an `hvac_mode` now changes the target of the requested mode. Previously the mode was ignored, so asking for heat at 68° while cooling set the **cooling** target to 68°. The new target is sent first, then the mode.
+- Fixed: raising the heat target above the cool target (or lowering cool below heat) now moves the other target 2°F / 1°C out of the way instead of failing. Heat/Cool (Auto) mode still refuses a crossed range.
+- Fixed: after a cloud outage or rate limit, the first retry could land inside the integration's own cooldown and double the recovery time.
+- Fixed: when Carrier revokes a session early, the integration renews it and repeats the refused request once. You are asked to sign in only if Carrier also refuses the saved login.
+- Changed: Home Assistant 2025.12 or newer is now declared as the minimum. Earlier versions lack a feature that this integration already used for rate limits.
+- Tests: repaired 18 outdated tests and added coverage for every fix; CI now runs the complete suite. Release notes are now taken from this file.
+- Limitation: as before, a target can be set only from Heat, Cool or Heat/Cool. From Off or Fan Only, choose the mode first.
+- Not yet verified on a physical thermostat: combined mode-and-target requests and the automatic movement of the other target.
+
+
 ## v0.5.11 — Credential destination controls and Home Assistant compatibility
 
 - Security: reject unapproved HTTP endpoints before building authorization headers or sending login, token-refresh, or GraphQL payloads.

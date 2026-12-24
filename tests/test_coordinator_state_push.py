@@ -144,7 +144,8 @@ class CoordinatorPushTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.UpdateFailed) as cm:
             await self.coordinator._async_update_data()
         self.assertIn('Retry-After', str(cm.exception))
-        self.assertEqual(cm.exception.retry_after, 120)
+        # One second longer than asked: Home Assistant's timer can fire early.
+        self.assertEqual(cm.exception.retry_after, 121)
         self.assertEqual(self.coordinator.last_error_kind, 'rate_limited')
         self.assertGreater(self.coordinator.next_poll_wait_seconds, 0)
         self.assertGreaterEqual(self.coordinator.update_interval.total_seconds(), 120)
@@ -158,6 +159,21 @@ class CoordinatorPushTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.coordinator.consecutive_errors, 0)
         self.assertIsNone(self.coordinator.last_error_kind)
         self.assertEqual(self.coordinator.update_interval.total_seconds(), 60)
+
+    async def test_retry_is_scheduled_after_the_cooldown_ends(self):
+        from unittest.mock import AsyncMock
+        self.coordinator.client = types.SimpleNamespace(async_get_systems=AsyncMock(
+            side_effect=self.mod.CarrierError('outage')))
+        clock = 1000.999
+        with patch.object(self.mod.time, 'monotonic', side_effect=lambda: clock):
+            with self.assertRaises(self.mod.UpdateFailed):
+                await self.coordinator._async_update_data()
+            # Home Assistant schedules at int(now) + 0.05..0.5 + interval.
+            clock = int(clock) + 0.05 + self.coordinator.update_interval.total_seconds()
+            self.assertEqual(self.coordinator.next_poll_wait_seconds, 0)
+            with self.assertRaises(self.mod.UpdateFailed):
+                await self.coordinator._async_update_data()
+        self.assertEqual(self.coordinator.client.async_get_systems.await_count, 2)
 
     async def test_cloud_grace_is_not_device_online_override(self):
         from unittest.mock import AsyncMock
