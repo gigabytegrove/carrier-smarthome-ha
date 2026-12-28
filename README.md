@@ -13,6 +13,11 @@
   Unofficial Home Assistant integration · Carrier's native SmartHome cloud API · **No Matter**
 </div>
 
+[![Join the Gigabyte Grove Discord](https://img.shields.io/badge/Discord-Join%20Our%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/6Nvbc5cjtj)
+
+**Join the Gigabyte Grove community.** Join our [official Discord community](https://discord.gg/6Nvbc5cjtj) to get faster help, connect with other users and developers, suggest features, test upcoming releases, and contribute to the development and continued support of this project.
+
+
 ## What it does
 
 **Carrier SmartHome** brings a supported Carrier thermostat into Home Assistant as a **single, standard climate device**. Change heating/cooling modes, view indoor temperature and humidity, manage thermostat targets, and use the familiar Home Assistant interface—without separate power switches, duplicate controls, or artificial configuration gates.
@@ -134,9 +139,3 @@ This is optional and separate from the Carrier cloud integration.
 **Latest Matter-preparation documentation:** v0.5.10. HACS must install
 the matching published release and Home Assistant must restart before the
 new sign-in explanation appears; no cloud control behavior was changed.
-
-## Join the Gigabyte Grove Community
-
-[![Join the Gigabyte Grove Discord](https://img.shields.io/badge/Discord-Join%20Our%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/6Nvbc5cjtj)
-
-Join our [official Discord community](https://discord.gg/6Nvbc5cjtj) to get faster help, connect with other users and developers, suggest features, test upcoming releases, and contribute to the development and continued support of this project.
