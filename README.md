@@ -134,3 +134,9 @@ This is optional and separate from the Carrier cloud integration.
 **Latest Matter-preparation documentation:** v0.5.10. HACS must install
 the matching published release and Home Assistant must restart before the
 new sign-in explanation appears; no cloud control behavior was changed.
+
+## Join the Gigabyte Grove Community
+
+[![Join the Gigabyte Grove Discord](https://img.shields.io/badge/Discord-Join%20Our%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/6Nvbc5cjtj)
+
+Join our [official Discord community](https://discord.gg/6Nvbc5cjtj) to get faster help, connect with other users and developers, suggest features, test upcoming releases, and contribute to the development and continued support of this project.
